@@ -6,6 +6,11 @@
 (define-constant ERR_NOT_ACTIVE (err u104))
 (define-constant ERR_INSUFFICIENT_BALANCE (err u105))
 
+(define-constant ERR_INVALID_SCORE (err u106))
+(define-constant ERR_NO_REVIEWS (err u107))
+
+(define-data-var review-counter uint u0)
+
 (define-data-var contract-balance uint u0)
 
 (define-map employees
@@ -192,5 +197,90 @@
       (some (- end-block start-block))
     )
     none
+  )
+)
+
+(define-map performance-reviews
+  { review-id: uint }
+  {
+    employee: principal,
+    reviewer: principal,
+    score: uint,
+    period: (string-ascii 20),
+    review-block: uint,
+    notes: (string-ascii 200)
+  }
+)
+
+(define-map employee-review-history
+  { employee: principal }
+  { review-ids: (list 50 uint) }
+)
+
+(define-public (record-performance-review
+  (employee principal)
+  (score uint)
+  (period (string-ascii 20))
+  (notes (string-ascii 200))
+)
+  (let (
+    (review-id (+ (var-get review-counter) u1))
+    (current-history (default-to { review-ids: (list) } 
+      (map-get? employee-review-history { employee: employee })))
+    (updated-ids (unwrap! (as-max-len? 
+      (append (get review-ids current-history) review-id) u50) ERR_NO_REVIEWS))
+  )
+    (asserts! (is-contract-owner) ERR_UNAUTHORIZED)
+    (asserts! (employee-exists employee) ERR_EMPLOYEE_NOT_FOUND)
+    (asserts! (is-employee-active employee) ERR_NOT_ACTIVE)
+    (asserts! (and (>= score u1) (<= score u10)) ERR_INVALID_SCORE)
+    (map-set performance-reviews
+      { review-id: review-id }
+      {
+        employee: employee,
+        reviewer: tx-sender,
+        score: score,
+        period: period,
+        review-block: stacks-block-height,
+        notes: notes
+      }
+    )
+    (map-set employee-review-history
+      { employee: employee }
+      { review-ids: updated-ids }
+    )
+    (var-set review-counter review-id)
+    (ok review-id)
+  )
+)
+
+(define-read-only (get-performance-review (review-id uint))
+  (map-get? performance-reviews { review-id: review-id })
+)
+
+(define-read-only (get-employee-reviews (employee principal))
+  (map-get? employee-review-history { employee: employee })
+)
+
+(define-read-only (calculate-average-score (employee principal))
+  (match (map-get? employee-review-history { employee: employee })
+    history-data
+    (let (
+      (review-ids (get review-ids history-data))
+      (total-reviews (len review-ids))
+    )
+      (if (> total-reviews u0)
+        (some (/ (fold calculate-score-sum review-ids u0) total-reviews))
+        none
+      )
+    )
+    none
+  )
+)
+
+(define-private (calculate-score-sum (review-id uint) (acc uint))
+  (match (map-get? performance-reviews { review-id: review-id })
+    review-data (+ acc (get score review-data))
+    acc
   )
 )
