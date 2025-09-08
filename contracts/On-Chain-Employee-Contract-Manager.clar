@@ -9,6 +9,12 @@
 (define-constant ERR_INVALID_SCORE (err u106))
 (define-constant ERR_NO_REVIEWS (err u107))
 
+(define-constant ERR_ALREADY_LOGGED_TODAY (err u108))
+(define-constant ERR_INVALID_HOURS (err u109))
+(define-constant ERR_NO_TIMESHEET_ENTRY (err u110))
+
+(define-data-var timesheet-counter uint u0)
+
 (define-data-var review-counter uint u0)
 
 (define-data-var contract-balance uint u0)
@@ -282,5 +288,85 @@
   (match (map-get? performance-reviews { review-id: review-id })
     review-data (+ acc (get score review-data))
     acc
+  )
+)
+
+
+(define-map daily-timesheets
+  { timesheet-id: uint }
+  {
+    employee: principal,
+    work-date: uint,
+    hours-worked: uint,
+    overtime-hours: uint,
+    logged-block: uint,
+    notes: (string-ascii 100)
+  }
+)
+
+(define-map employee-timesheet-history
+  { employee: principal }
+  { timesheet-ids: (list 200 uint) }
+)
+
+(define-map daily-work-tracker
+  { employee: principal, work-date: uint }
+  { timesheet-id: uint }
+)
+
+(define-public (log-daily-hours
+  (work-date uint)
+  (hours-worked uint)
+  (overtime-hours uint)
+  (notes (string-ascii 100))
+)
+  (let (
+    (timesheet-id (+ (var-get timesheet-counter) u1))
+    (current-history (default-to { timesheet-ids: (list) }
+      (map-get? employee-timesheet-history { employee: tx-sender })))
+    (updated-ids (unwrap! (as-max-len?
+      (append (get timesheet-ids current-history) timesheet-id) u200) ERR_NO_TIMESHEET_ENTRY))
+  )
+    (asserts! (employee-exists tx-sender) ERR_EMPLOYEE_NOT_FOUND)
+    (asserts! (is-employee-active tx-sender) ERR_NOT_ACTIVE)
+    (asserts! (and (>= hours-worked u1) (<= hours-worked u24)) ERR_INVALID_HOURS)
+    (asserts! (<= overtime-hours u12) ERR_INVALID_HOURS)
+    (asserts! (is-none (map-get? daily-work-tracker { employee: tx-sender, work-date: work-date })) ERR_ALREADY_LOGGED_TODAY)
+    (map-set daily-timesheets
+      { timesheet-id: timesheet-id }
+      {
+        employee: tx-sender,
+        work-date: work-date,
+        hours-worked: hours-worked,
+        overtime-hours: overtime-hours,
+        logged-block: stacks-block-height,
+        notes: notes
+      }
+    )
+    (map-set employee-timesheet-history
+      { employee: tx-sender }
+      { timesheet-ids: updated-ids }
+    )
+    (map-set daily-work-tracker
+      { employee: tx-sender, work-date: work-date }
+      { timesheet-id: timesheet-id }
+    )
+    (var-set timesheet-counter timesheet-id)
+    (ok timesheet-id)
+  )
+)
+
+(define-read-only (get-timesheet-entry (timesheet-id uint))
+  (map-get? daily-timesheets { timesheet-id: timesheet-id })
+)
+
+(define-read-only (get-employee-timesheets (employee principal))
+  (map-get? employee-timesheet-history { employee: employee })
+)
+
+(define-read-only (get-daily-work-entry (employee principal) (work-date uint))
+  (match (map-get? daily-work-tracker { employee: employee, work-date: work-date })
+    tracker-data (get-timesheet-entry (get timesheet-id tracker-data))
+    none
   )
 )
