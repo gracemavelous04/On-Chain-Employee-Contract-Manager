@@ -13,6 +13,12 @@
 (define-constant ERR_INVALID_HOURS (err u109))
 (define-constant ERR_NO_TIMESHEET_ENTRY (err u110))
 
+(define-constant ERR_INVALID_DAYS (err u111))
+(define-constant ERR_INSUFFICIENT_PTO (err u112))
+(define-constant ERR_LEAVE_REQUEST_NOT_FOUND (err u113))
+
+(define-data-var leave-counter uint u0)
+
 (define-data-var timesheet-counter uint u0)
 
 (define-data-var review-counter uint u0)
@@ -369,4 +375,114 @@
     tracker-data (get-timesheet-entry (get timesheet-id tracker-data))
     none
   )
+)
+
+(define-map employee-pto-balance
+  { employee: principal }
+  { 
+    accrued-days: uint,
+    used-days: uint,
+    annual-allowance: uint
+  }
+)
+
+(define-map leave-requests
+  { request-id: uint }
+  {
+    employee: principal,
+    start-date: uint,
+    end-date: uint,
+    days-requested: uint,
+    status: (string-ascii 10),
+    request-block: uint,
+    approved-by: (optional principal),
+    approval-block: (optional uint)
+  }
+)
+
+(define-map employee-leave-history
+  { employee: principal }
+  { request-ids: (list 100 uint) }
+)
+
+(define-private (calculate-accrued-pto (employee principal))
+  (match (get-employee-info employee)
+    emp-data
+    (let ((tenure-blocks (default-to u0 (calculate-tenure employee))))
+      (/ (* tenure-blocks u20) u52560))
+    u0
+  )
+)
+
+(define-public (initialize-pto (employee principal) (annual-allowance uint))
+  (begin
+    (asserts! (is-contract-owner) ERR_UNAUTHORIZED)
+    (asserts! (employee-exists employee) ERR_EMPLOYEE_NOT_FOUND)
+    (asserts! (and (> annual-allowance u0) (<= annual-allowance u365)) ERR_INVALID_DAYS)
+    (ok (map-set employee-pto-balance
+      { employee: employee }
+      { accrued-days: annual-allowance, used-days: u0, annual-allowance: annual-allowance }
+    ))
+  )
+)
+
+(define-public (request-leave (start-date uint) (end-date uint) (days-requested uint))
+  (let (
+    (request-id (+ (var-get leave-counter) u1))
+    (pto-data (unwrap! (map-get? employee-pto-balance { employee: tx-sender }) ERR_EMPLOYEE_NOT_FOUND))
+    (available-days (- (get accrued-days pto-data) (get used-days pto-data)))
+    (current-history (default-to { request-ids: (list) }
+      (map-get? employee-leave-history { employee: tx-sender })))
+    (updated-ids (unwrap! (as-max-len? (append (get request-ids current-history) request-id) u100) ERR_INVALID_DAYS))
+  )
+    (asserts! (employee-exists tx-sender) ERR_EMPLOYEE_NOT_FOUND)
+    (asserts! (is-employee-active tx-sender) ERR_NOT_ACTIVE)
+    (asserts! (and (> days-requested u0) (<= days-requested u90)) ERR_INVALID_DAYS)
+    (asserts! (>= available-days days-requested) ERR_INSUFFICIENT_PTO)
+    (asserts! (< start-date end-date) ERR_INVALID_DAYS)
+    (map-set leave-requests { request-id: request-id }
+      { employee: tx-sender, start-date: start-date, end-date: end-date,
+        days-requested: days-requested, status: "pending", request-block: stacks-block-height,
+        approved-by: none, approval-block: none })
+    (map-set employee-leave-history { employee: tx-sender } { request-ids: updated-ids })
+    (var-set leave-counter request-id)
+    (ok request-id)
+  )
+)
+
+(define-public (approve-leave (request-id uint))
+  (let ((leave-data (unwrap! (map-get? leave-requests { request-id: request-id }) ERR_LEAVE_REQUEST_NOT_FOUND))
+        (employee (get employee leave-data))
+        (days (get days-requested leave-data))
+        (pto-data (unwrap! (map-get? employee-pto-balance { employee: employee }) ERR_EMPLOYEE_NOT_FOUND)))
+    (asserts! (is-contract-owner) ERR_UNAUTHORIZED)
+    (asserts! (is-eq (get status leave-data) "pending") ERR_NOT_ACTIVE)
+    (map-set leave-requests { request-id: request-id }
+      (merge leave-data { status: "approved", approved-by: (some tx-sender),
+        approval-block: (some stacks-block-height) }))
+    (ok (map-set employee-pto-balance { employee: employee }
+      (merge pto-data { used-days: (+ (get used-days pto-data) days) })))
+  )
+)
+
+(define-public (deny-leave (request-id uint))
+  (let ((leave-data (unwrap! (map-get? leave-requests { request-id: request-id }) ERR_LEAVE_REQUEST_NOT_FOUND)))
+    (asserts! (is-contract-owner) ERR_UNAUTHORIZED)
+    (asserts! (is-eq (get status leave-data) "pending") ERR_NOT_ACTIVE)
+    (ok (map-set leave-requests { request-id: request-id }
+      (merge leave-data { status: "denied", approved-by: (some tx-sender),
+        approval-block: (some stacks-block-height) })))
+  )
+)
+
+(define-read-only (get-pto-balance (employee principal))
+  (map-get? employee-pto-balance { employee: employee })
+)
+
+(define-read-only (get-leave-request (request-id uint))
+  (map-get? leave-requests { request-id: request-id })
+)
+
+(define-read-only (get-employee-leave-history (employee principal))
+  (map-get? employee-leave-history { employee: employee })
 )
