@@ -17,6 +17,11 @@
 (define-constant ERR_INSUFFICIENT_PTO (err u112))
 (define-constant ERR_LEAVE_REQUEST_NOT_FOUND (err u113))
 
+(define-constant ERR_INVALID_SKILL_LEVEL (err u114))
+(define-constant ERR_CERT_NOT_FOUND (err u115))
+
+(define-data-var certification-counter uint u0)
+
 (define-data-var leave-counter uint u0)
 
 (define-data-var timesheet-counter uint u0)
@@ -485,4 +490,81 @@
 
 (define-read-only (get-employee-leave-history (employee principal))
   (map-get? employee-leave-history { employee: employee })
+)
+
+(define-map employee-certifications
+  { cert-id: uint }
+  {
+    employee: principal,
+    skill-name: (string-ascii 50),
+    certification-type: (string-ascii 30),
+    skill-level: uint,
+    issuer: principal,
+    expiry-block: (optional uint),
+    issued-block: uint,
+    verification-url: (string-ascii 100)
+  }
+)
+
+(define-map employee-cert-history
+  { employee: principal }
+  { cert-ids: (list 100 uint) }
+)
+
+(define-map skill-endorsements
+  { employee: principal, skill-name: (string-ascii 50) }
+  { endorsement-count: uint, endorsers: (list 20 principal) }
+)
+
+(define-public (record-certification
+  (employee principal)
+  (skill-name (string-ascii 50))
+  (certification-type (string-ascii 30))
+  (skill-level uint)
+  (expiry-block (optional uint))
+  (verification-url (string-ascii 100))
+)
+  (let (
+    (cert-id (+ (var-get certification-counter) u1))
+    (current-history (default-to { cert-ids: (list) }
+      (map-get? employee-cert-history { employee: employee })))
+    (updated-ids (unwrap! (as-max-len? (append (get cert-ids current-history) cert-id) u100) ERR_CERT_NOT_FOUND))
+  )
+    (asserts! (is-contract-owner) ERR_UNAUTHORIZED)
+    (asserts! (employee-exists employee) ERR_EMPLOYEE_NOT_FOUND)
+    (asserts! (and (>= skill-level u1) (<= skill-level u5)) ERR_INVALID_SKILL_LEVEL)
+    (map-set employee-certifications { cert-id: cert-id }
+      { employee: employee, skill-name: skill-name, certification-type: certification-type,
+        skill-level: skill-level, issuer: tx-sender, expiry-block: expiry-block,
+        issued-block: stacks-block-height, verification-url: verification-url })
+    (map-set employee-cert-history { employee: employee } { cert-ids: updated-ids })
+    (var-set certification-counter cert-id)
+    (ok cert-id)
+  )
+)
+
+(define-public (endorse-skill (employee principal) (skill-name (string-ascii 50)))
+  (let (
+    (endorsement-data (default-to { endorsement-count: u0, endorsers: (list) }
+      (map-get? skill-endorsements { employee: employee, skill-name: skill-name })))
+    (updated-endorsers (unwrap! (as-max-len? 
+      (append (get endorsers endorsement-data) tx-sender) u20) ERR_INVALID_SKILL_LEVEL))
+  )
+    (asserts! (employee-exists employee) ERR_EMPLOYEE_NOT_FOUND)
+    (asserts! (is-employee-active employee) ERR_NOT_ACTIVE)
+    (ok (map-set skill-endorsements { employee: employee, skill-name: skill-name }
+      { endorsement-count: (+ (get endorsement-count endorsement-data) u1), endorsers: updated-endorsers }))
+  )
+)
+
+(define-read-only (get-certification (cert-id uint))
+  (map-get? employee-certifications { cert-id: cert-id })
+)
+
+(define-read-only (get-employee-certifications (employee principal))
+  (map-get? employee-cert-history { employee: employee })
+)
+
+(define-read-only (get-skill-endorsements (employee principal) (skill-name (string-ascii 50)))
+  (map-get? skill-endorsements { employee: employee, skill-name: skill-name })
 )
